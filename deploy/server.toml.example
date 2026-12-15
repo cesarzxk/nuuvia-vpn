@@ -13,3 +13,6 @@ room_ttl_secs = 86400
 # per-room limit; the GUI keeps its rooms at 8, while the CLI can use up to 32.
 max_peers_per_room = 32
 max_rooms = 1024
+# Bearer token for the built-in dashboard at /painel. Leave empty to disable
+# the statistics endpoint. Generate one with: openssl rand -hex 24
+panel_token = ""
