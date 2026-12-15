@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -42,6 +42,9 @@ struct Config {
     /// endpoint (the static panel page still loads and explains how to enable
     /// it). Kept out of the repository; set it in the server configuration.
     panel_token: String,
+    /// Per-peer relay rate limit in bits per second (1 Mbps = 1_000_000).
+    /// Zero disables the limiter. Burst is a quarter second.
+    relay_limit_bps: u64,
 }
 
 impl Default for Config {
@@ -55,6 +58,7 @@ impl Default for Config {
             max_peers_per_room: MAX_PEERS_PER_ROOM as usize,
             max_rooms: 1024,
             panel_token: String::new(),
+            relay_limit_bps: 1_000_000,
         }
     }
 }
@@ -82,6 +86,7 @@ struct Room {
     relay_bytes: u64,
     relay_broadcasts: u64,
     relay_dropped: u64,
+    relay_limited: u64,
     relay_last: Option<Instant>,
 }
 
@@ -92,6 +97,68 @@ struct Counters {
     relay_rx_packets: AtomicU64,
     relay_rx_bytes: AtomicU64,
     relay_dropped: AtomicU64,
+    relay_limited: AtomicU64,
+}
+
+struct Bucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+/// Token bucket per peer public key. The same peer shares one bucket across
+/// all rooms, so a client cannot multiply its allowance by joining more rooms.
+struct RelayLimiter {
+    rate_bps: u64,
+    bytes_per_sec: f64,
+    burst_bytes: f64,
+    buckets: Mutex<HashMap<[u8; PEER_ID_LEN], Bucket>>,
+}
+
+impl RelayLimiter {
+    fn new(rate_bps: u64) -> Self {
+        let bytes_per_sec = rate_bps as f64 / 8.0;
+        Self {
+            rate_bps,
+            bytes_per_sec,
+            // Allow a quarter second of traffic as burst (at least one MTU).
+            burst_bytes: (bytes_per_sec / 4.0).max(1500.0),
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn allow(&self, peer: &[u8; PEER_ID_LEN], bytes: u64, now: Instant) -> bool {
+        if self.rate_bps == 0 {
+            return true;
+        }
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bucket = buckets.entry(*peer).or_insert_with(|| Bucket {
+            tokens: self.burst_bytes,
+            last_refill: now,
+        });
+        let elapsed = now
+            .saturating_duration_since(bucket.last_refill)
+            .as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * self.bytes_per_sec).min(self.burst_bytes);
+        bucket.last_refill = now;
+        let cost = bytes as f64;
+        if bucket.tokens >= cost {
+            bucket.tokens -= cost;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn prune(&self, older_than: Duration, now: Instant) {
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        buckets.retain(|_, bucket| now.saturating_duration_since(bucket.last_refill) < older_than);
+    }
 }
 
 struct AppState {
@@ -99,6 +166,7 @@ struct AppState {
     config: Config,
     started: Instant,
     counters: Counters,
+    relay_limiter: RelayLimiter,
 }
 
 #[derive(Parser)]
@@ -161,6 +229,7 @@ async fn serve(
         config: config.clone(),
         started: Instant::now(),
         counters: Counters::default(),
+        relay_limiter: RelayLimiter::new(config.relay_limit_bps),
     });
 
     let udp = UdpSocket::bind(&config.udp_bind)
@@ -272,6 +341,7 @@ async fn register(
                 relay_bytes: 0,
                 relay_broadcasts: 0,
                 relay_dropped: 0,
+                relay_limited: 0,
                 relay_last: None,
             },
         );
@@ -451,6 +521,7 @@ async fn panel_stats(
     let mut peers = 0usize;
     let mut public = 0usize;
     let (mut forwarded_packets, mut forwarded_bytes, mut broadcasts) = (0u64, 0u64, 0u64);
+    let mut limited = 0u64;
     for (id, room) in rooms.iter() {
         peers += room.peers.len();
         if room.public {
@@ -459,6 +530,7 @@ async fn panel_stats(
         forwarded_packets += room.relay_packets;
         forwarded_bytes += room.relay_bytes;
         broadcasts += room.relay_broadcasts;
+        limited += room.relay_limited;
         let row = json!({
             "id": hex_string(&id[..6]),
             "name": room.name,
@@ -474,6 +546,7 @@ async fn panel_stats(
             "relay_bytes": room.relay_bytes,
             "relay_broadcasts": room.relay_broadcasts,
             "relay_dropped": room.relay_dropped,
+            "relay_limited": room.relay_limited,
         });
         room_rows.push((room.relay_bytes, room.peers.len(), row));
     }
@@ -498,6 +571,7 @@ async fn panel_stats(
         "peers": peers,
         "max_peers_per_room": state.config.max_peers_per_room,
         "max_rooms": state.config.max_rooms,
+        "relay_limit_bps": state.config.relay_limit_bps,
         "relay": {
             "rx_packets": state.counters.relay_rx_packets.load(Ordering::Relaxed),
             "rx_bytes": state.counters.relay_rx_bytes.load(Ordering::Relaxed),
@@ -505,6 +579,7 @@ async fn panel_stats(
             "forwarded_bytes": forwarded_bytes,
             "broadcasts": broadcasts,
             "dropped": state.counters.relay_dropped.load(Ordering::Relaxed),
+            "limited": limited,
         },
         "counters": {
             "registrations": state.counters.registrations.load(Ordering::Relaxed),
@@ -759,6 +834,14 @@ async fn handle_relay(
             return Vec::new();
         }
         let deliveries = destinations.len() as u64;
+        let cost = received.saturating_mul(deliveries);
+        if !state.relay_limiter.allow(&src_id, cost, now) {
+            room.relay_dropped += 1;
+            room.relay_limited += 1;
+            state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
+            state.counters.relay_limited.fetch_add(1, Ordering::Relaxed);
+            return Vec::new();
+        }
         room.relay_packets += deliveries;
         room.relay_bytes += received * deliveries;
         room.relay_broadcasts += 1;
@@ -780,6 +863,13 @@ async fn handle_relay(
         state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
         return Vec::new();
     };
+    if !state.relay_limiter.allow(&src_id, received, now) {
+        room.relay_dropped += 1;
+        room.relay_limited += 1;
+        state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
+        state.counters.relay_limited.fetch_add(1, Ordering::Relaxed);
+        return Vec::new();
+    }
     room.relay_packets += 1;
     room.relay_bytes += received;
     room.relay_last = Some(now);
@@ -809,6 +899,8 @@ async fn cleanup_loop(state: Arc<AppState>) {
                 .retain(|_, peer| now.duration_since(peer.last_seen) < peer_ttl);
             !room.peers.is_empty() || now.duration_since(room.created) < room_ttl
         });
+        drop(rooms);
+        state.relay_limiter.prune(Duration::from_secs(600), now);
     }
 }
 
@@ -832,5 +924,24 @@ mod tests {
         assert_eq!(room_max_peers(Some(64), 32), 32);
         assert_eq!(room_max_peers(Some(1), 32), 2);
         assert_eq!(room_max_peers(Some(16), 8), 8);
+    }
+
+    #[test]
+    fn relay_limiter_caps_each_peer_independently() {
+        let limiter = RelayLimiter::new(8_000); // 1,000 bytes/s, 1,500-byte burst
+        let now = Instant::now();
+        let alice = [1u8; PEER_ID_LEN];
+        let bob = [2u8; PEER_ID_LEN];
+
+        assert!(limiter.allow(&alice, 1400, now));
+        assert!(!limiter.allow(&alice, 500, now));
+        assert!(limiter.allow(&bob, 1400, now));
+
+        let later = now + Duration::from_secs(1);
+        assert!(limiter.allow(&alice, 500, later));
+        assert!(!limiter.allow(&alice, 601, later));
+
+        let unlimited = RelayLimiter::new(0);
+        assert!(unlimited.allow(&alice, 1_000_000, now));
     }
 }
