@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
@@ -36,6 +38,10 @@ struct Config {
     /// Hard cap for any room. A client may request a lower per-room limit.
     max_peers_per_room: usize,
     max_rooms: usize,
+    /// Bearer token for `/v1/painel/stats`. Empty disables the statistics
+    /// endpoint (the static panel page still loads and explains how to enable
+    /// it). Kept out of the repository; set it in the server configuration.
+    panel_token: String,
 }
 
 impl Default for Config {
@@ -48,6 +54,7 @@ impl Default for Config {
             room_ttl_secs: 86_400,
             max_peers_per_room: MAX_PEERS_PER_ROOM as usize,
             max_rooms: 1024,
+            panel_token: String::new(),
         }
     }
 }
@@ -70,11 +77,28 @@ struct Room {
     name: Option<String>,
     /// Capacity this room was created with, always `<=` the server cap.
     max_peers: usize,
+    /// Relay deliveries (a broadcast to N peers counts as N packets).
+    relay_packets: u64,
+    relay_bytes: u64,
+    relay_broadcasts: u64,
+    relay_dropped: u64,
+    relay_last: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Counters {
+    registrations: AtomicU64,
+    hellos: AtomicU64,
+    relay_rx_packets: AtomicU64,
+    relay_rx_bytes: AtomicU64,
+    relay_dropped: AtomicU64,
 }
 
 struct AppState {
     rooms: RwLock<HashMap<[u8; ROOM_ID_LEN], Room>>,
     config: Config,
+    started: Instant,
+    counters: Counters,
 }
 
 #[derive(Parser)]
@@ -135,6 +159,8 @@ async fn serve(
     let state = Arc::new(AppState {
         rooms: RwLock::new(HashMap::new()),
         config: config.clone(),
+        started: Instant::now(),
+        counters: Counters::default(),
     });
 
     let udp = UdpSocket::bind(&config.udp_bind)
@@ -147,6 +173,8 @@ async fn serve(
         .route("/v1/register", post(register))
         .route("/v1/rooms", get(public_rooms))
         .route("/v1/healthz", get(health))
+        .route("/painel", get(panel))
+        .route("/v1/painel/stats", get(panel_stats))
         .with_state(state);
 
     let listener = TcpListener::bind(&config.http_bind)
@@ -240,6 +268,11 @@ async fn register(
                 has_password: request.has_password,
                 name: room_name,
                 max_peers,
+                relay_packets: 0,
+                relay_bytes: 0,
+                relay_broadcasts: 0,
+                relay_dropped: 0,
+                relay_last: None,
             },
         );
         info!(room = %hex_string(&room_id), max_peers, "room created");
@@ -299,6 +332,7 @@ async fn register(
         "register"
     );
 
+    state.counters.registrations.fetch_add(1, Ordering::Relaxed);
     Ok(Json(RegisterResponse {
         protocol: PROTOCOL_VERSION,
         room_id: hex_string(&room_id),
@@ -366,6 +400,226 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     }))
 }
 
+async fn panel() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(include_str!("panel.html")),
+    )
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Some(presented) = value.strip_prefix("Bearer ") else {
+        return false;
+    };
+    constant_time_eq(presented.as_bytes(), token.as_bytes())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+async fn panel_stats(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, &'static str)> {
+    if state.config.panel_token.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "panel disabled"));
+    }
+    if !authorized(&headers, &state.config.panel_token) {
+        return Err((StatusCode::UNAUTHORIZED, "invalid panel token"));
+    }
+
+    let now = Instant::now();
+    let rooms = state.rooms.read().await;
+    let mut room_rows = Vec::with_capacity(rooms.len());
+    let mut peers = 0usize;
+    let mut public = 0usize;
+    let (mut forwarded_packets, mut forwarded_bytes, mut broadcasts) = (0u64, 0u64, 0u64);
+    for (id, room) in rooms.iter() {
+        peers += room.peers.len();
+        if room.public {
+            public += 1;
+        }
+        forwarded_packets += room.relay_packets;
+        forwarded_bytes += room.relay_bytes;
+        broadcasts += room.relay_broadcasts;
+        let row = json!({
+            "id": hex_string(&id[..6]),
+            "name": room.name,
+            "public": room.public,
+            "has_password": room.has_password,
+            "peers": room.peers.len(),
+            "max_peers": room.max_peers,
+            "age_secs": now.duration_since(room.created).as_secs(),
+            "last_activity_secs": room
+                .relay_last
+                .map(|at| now.duration_since(at).as_secs()),
+            "relay_packets": room.relay_packets,
+            "relay_bytes": room.relay_bytes,
+            "relay_broadcasts": room.relay_broadcasts,
+            "relay_dropped": room.relay_dropped,
+        });
+        room_rows.push((room.relay_bytes, room.peers.len(), row));
+    }
+    room_rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2["id"].as_str().cmp(&b.2["id"].as_str()))
+    });
+    let room_list = room_rows
+        .into_iter()
+        .map(|(_, _, row)| row)
+        .collect::<Vec<_>>();
+
+    Ok(Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol": PROTOCOL_VERSION,
+        "uptime_secs": state.started.elapsed().as_secs(),
+        "public_url": state.config.public_url,
+        "rooms": rooms.len(),
+        "public_rooms": public,
+        "peers": peers,
+        "max_peers_per_room": state.config.max_peers_per_room,
+        "max_rooms": state.config.max_rooms,
+        "relay": {
+            "rx_packets": state.counters.relay_rx_packets.load(Ordering::Relaxed),
+            "rx_bytes": state.counters.relay_rx_bytes.load(Ordering::Relaxed),
+            "forwarded_packets": forwarded_packets,
+            "forwarded_bytes": forwarded_bytes,
+            "broadcasts": broadcasts,
+            "dropped": state.counters.relay_dropped.load(Ordering::Relaxed),
+        },
+        "counters": {
+            "registrations": state.counters.registrations.load(Ordering::Relaxed),
+            "hellos": state.counters.hellos.load(Ordering::Relaxed),
+        },
+        "host": host_metrics(),
+        "room_list": room_list,
+    })))
+}
+
+fn host_metrics() -> serde_json::Value {
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let mut load_fields = load
+        .split_whitespace()
+        .filter_map(|value| value.parse::<f64>().ok());
+    let load1 = load_fields.next().unwrap_or(0.0);
+    let load5 = load_fields.next().unwrap_or(0.0);
+    let load15 = load_fields.next().unwrap_or(0.0);
+
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mut mem_total = 0u64;
+    let mut mem_available = 0u64;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            mem_total = parse_kib(rest);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            mem_available = parse_kib(rest);
+        }
+    }
+
+    let process_rss = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                line.strip_prefix("VmRSS:")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|value| value.parse::<u64>().ok())
+            })
+        })
+        .unwrap_or(0)
+        * 1024;
+
+    let host_uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
+        .unwrap_or(0.0) as u64;
+    let (net_rx, net_tx) = network_bytes();
+
+    json!({
+        "load1": load1,
+        "load5": load5,
+        "load15": load15,
+        "mem_total": mem_total,
+        "mem_available": mem_available,
+        "process_rss": process_rss,
+        "net_rx": net_rx,
+        "net_tx": net_tx,
+        "uptime_secs": host_uptime,
+    })
+}
+
+fn parse_kib(value: &str) -> u64 {
+    value
+        .split_whitespace()
+        .next()
+        .and_then(|number| number.parse::<u64>().ok())
+        .unwrap_or(0)
+        * 1024
+}
+
+fn default_interface() -> Option<String> {
+    let route = std::fs::read_to_string("/proc/net/route").ok()?;
+    for line in route.lines().skip(1) {
+        let mut parts = line.split_whitespace();
+        let Some(interface) = parts.next() else {
+            continue;
+        };
+        let Some(destination) = parts.next() else {
+            continue;
+        };
+        if destination == "00000000" {
+            return Some(interface.to_string());
+        }
+    }
+    None
+}
+
+fn network_bytes() -> (u64, u64) {
+    let Some(interface) = default_interface() else {
+        return (0, 0);
+    };
+    let Ok(dev) = std::fs::read_to_string("/proc/net/dev") else {
+        return (0, 0);
+    };
+    for line in dev.lines().skip(2) {
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim() != interface {
+            continue;
+        }
+        let fields = rest.split_whitespace().collect::<Vec<_>>();
+        let rx = fields
+            .first()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let tx = fields
+            .get(8)
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        return (rx, tx);
+    }
+    (0, 0)
+}
+
 async fn udp_loop(state: Arc<AppState>, socket: UdpSocket) {
     let mut buffer = [0u8; 2048];
     loop {
@@ -407,6 +661,7 @@ async fn udp_loop(state: Arc<AppState>, socket: UdpSocket) {
 }
 
 async fn handle_hello(state: &AppState, hello: Hello, source: SocketAddr) -> HelloAck {
+    state.counters.hellos.fetch_add(1, Ordering::Relaxed);
     let token_hash = *blake3::hash(&hello.token).as_bytes();
     let mut rooms = state.rooms.write().await;
 
@@ -445,13 +700,25 @@ async fn handle_relay(
     relay: &RelayPacket<'_>,
     source: SocketAddr,
 ) -> Vec<(Vec<u8>, SocketAddr)> {
+    let received = relay.inner.len() as u64;
+    state
+        .counters
+        .relay_rx_packets
+        .fetch_add(1, Ordering::Relaxed);
+    state
+        .counters
+        .relay_rx_bytes
+        .fetch_add(received, Ordering::Relaxed);
     let token_hash = *blake3::hash(&relay.token).as_bytes();
     let mut rooms = state.rooms.write().await;
 
     let Some(room) = rooms.get_mut(&relay.room_id) else {
+        state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
         return Vec::new();
     };
     if room.token_hash != token_hash || relay.dst == relay.src {
+        room.relay_dropped += 1;
+        state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
         return Vec::new();
     }
 
@@ -461,6 +728,8 @@ async fn handle_relay(
         .find(|id| peer_tag(id) == relay.src)
         .copied()
     else {
+        room.relay_dropped += 1;
+        state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
         return Vec::new();
     };
 
@@ -484,6 +753,16 @@ async fn handle_relay(
             bytes = relay.inner.len(),
             "relay broadcast"
         );
+        if destinations.is_empty() {
+            room.relay_dropped += 1;
+            state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
+            return Vec::new();
+        }
+        let deliveries = destinations.len() as u64;
+        room.relay_packets += deliveries;
+        room.relay_bytes += received * deliveries;
+        room.relay_broadcasts += 1;
+        room.relay_last = Some(now);
         return destinations
             .into_iter()
             .map(|endpoint| (relay.inner.to_vec(), endpoint))
@@ -497,8 +776,13 @@ async fn handle_relay(
             None
         }
     }) else {
+        room.relay_dropped += 1;
+        state.counters.relay_dropped.fetch_add(1, Ordering::Relaxed);
         return Vec::new();
     };
+    room.relay_packets += 1;
+    room.relay_bytes += received;
+    room.relay_last = Some(now);
 
     debug!(
         room = %hex_string(&relay.room_id),
