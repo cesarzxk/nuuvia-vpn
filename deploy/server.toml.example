@@ -16,3 +16,6 @@ max_rooms = 1024
 # Bearer token for the built-in dashboard at /painel. Leave empty to disable
 # the statistics endpoint. Generate one with: openssl rand -hex 24
 panel_token = ""
+# Per-peer relay rate limit in bits per second (1 Mbps = 1_000_000). The burst
+# is a quarter second. Set to 0 to disable the limiter.
+relay_limit_bps = 1000000
