@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Nuuvia · Painel do servidor</title>
+<style>
+  :root {
+    --bg: #070b10;
+    --panel: #0d141d;
+    --panel-2: #111a26;
+    --border: #1d2a3a;
+    --text: #e4ecf6;
+    --muted: #8ba0b8;
+    --accent: #13d99a;
+    --accent-dim: #0a2a21;
+    --purple: #8b6cff;
+    --amber: #ffb020;
+    --red: #ff5c6c;
+    --blue: #4aa8ff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { min-height: 100vh; }
+  a { color: var(--accent); }
+  button, input { font: inherit; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 18px 40px; }
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+  .brand { display: flex; align-items: baseline; gap: 8px; }
+  .brand strong { font-size: 28px; letter-spacing: 2px; color: var(--accent); font-weight: 800; }
+  .brand span { font-size: 11px; letter-spacing: 2px; color: var(--muted); font-weight: 700; }
+  .spacer { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; font-family: var(--mono); font-size: 11px; color: var(--muted); background: var(--panel); }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); display: inline-block; }
+  .pill.ok { color: var(--accent); border-color: #164a3a; }
+  .pill.ok i { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .pill.bad { color: var(--red); border-color: #4a1c24; }
+  .pill.bad i { background: var(--red); }
+  .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); color: #042116; border-color: var(--accent); font-weight: 700; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .stat h3 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); font-weight: 700; }
+  .stat .value { font-family: var(--mono); font-size: 22px; line-height: 1.15; color: var(--text); word-break: break-word; }
+  .stat .value.accent { color: var(--accent); }
+  .stat .value.purple { color: var(--purple); }
+  .stat .value.amber { color: var(--amber); }
+  .stat .sub { margin-top: 6px; font-size: 11px; color: var(--muted); line-height: 1.45; }
+  .chart-card { margin-bottom: 14px; }
+  .chart-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chart-head h2, .rooms-card h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--muted); }
+  .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+  .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .legend .l-relay::before { background: var(--accent); }
+  .legend .l-net::before { background: var(--blue); }
+  canvas { width: 100%; height: 210px; display: block; }
+  .rooms-card { overflow: hidden; }
+  .rooms-card h2 { margin-bottom: 10px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--muted); font-weight: 700; font-size: 10px; text-transform: uppercase; letter-spacing: .8px; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 9px 10px; border-bottom: 1px solid #131d29; vertical-align: top; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  .room-name { font-weight: 650; color: var(--text); }
+  .room-id { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .tag { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; border: 1px solid var(--border); color: var(--muted); }
+  .tag.pub { color: var(--accent); border-color: #164a3a; }
+  .tag.priv { color: var(--purple); border-color: #2a2257; }
+  .empty { color: var(--muted); text-align: center; padding: 26px 10px; }
+  .login { max-width: 440px; margin: 12vh auto 0; }
+  .login h1 { margin: 0 0 8px; font-size: 22px; }
+  .login p { margin: 0 0 16px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .login form { display: flex; gap: 8px; }
+  .login input { flex: 1; min-width: 0; background: #05090e; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 10px 12px; font-family: var(--mono); }
+  .login input:focus { outline: none; border-color: var(--accent); }
+  .login .error { color: var(--red); font-size: 12px; margin-top: 10px; min-height: 16px; }
+  .footer { margin-top: 16px; color: var(--muted); font-size: 11px; display: flex; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><strong>NUUVIA</strong><span>VPN · PAINEL DO SERVIDOR</span></div>
+    <div class="spacer"></div>
+    <span id="status" class="pill"><i></i><span id="status-text">CONECTANDO</span></span>
+    <button id="logout" class="btn" hidden>Sair</button>
+  </header>
+
+  <section id="login" class="card login">
+    <h1>Painel do servidor</h1>
+    <p>Informe o token de acesso configurado em <code>panel_token</code> no servidor. O token fica salvo apenas neste navegador.</p>
+    <form id="login-form">
+      <input id="token-input" type="password" autocomplete="current-password" placeholder="Token do painel" aria-label="Token do painel">
+      <button class="btn primary" type="submit">Entrar</button>
+    </form>
+    <div id="login-error" class="error"></div>
+  </section>
+
+  <main id="dashboard" hidden>
+    <section class="cards">
+      <article class="card stat">
+        <h3>Salas</h3>
+        <div class="value accent" id="rooms-count">—</div>
+        <div class="sub" id="rooms-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>Participantes</h3>
+        <div class="value" id="peers-count">—</div>
+        <div class="sub" id="peers-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>Relay recebido</h3>
+        <div class="value" id="rx-rate">—</div>
+        <div class="sub" id="rx-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>Relay entregue</h3>
+        <div class="value purple" id="fwd-rate">—</div>
+        <div class="sub" id="fwd-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>Descartados</h3>
+        <div class="value amber" id="drop-count">—</div>
+        <div class="sub" id="drop-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>Uptime do servidor</h3>
+        <div class="value accent" id="uptime">—</div>
+        <div class="sub" id="uptime-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>VPS</h3>
+        <div class="value" id="vps-load">—</div>
+        <div class="sub" id="vps-sub">—</div>
+      </article>
+      <article class="card stat">
+        <h3>Rede da VPS</h3>
+        <div class="value" id="net-rate">—</div>
+        <div class="sub" id="net-sub">—</div>
+      </article>
+    </section>
+
+    <section class="card chart-card">
+      <div class="chart-head">
+        <h2>Tráfego agora</h2>
+        <div class="legend"><span class="l-relay">Relay recebido</span><span class="l-net">Rede da VPS (RX)</span></div>
+      </div>
+      <canvas id="chart" aria-label="Gráfico de tráfego"></canvas>
+    </section>
+
+    <section class="card rooms-card">
+      <h2>Salas ativas</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Sala</th>
+              <th>Tipo</th>
+              <th class="num">Peers</th>
+              <th class="num">Pacotes</th>
+              <th class="num">Bytes</th>
+              <th class="num">Broadcast</th>
+              <th class="num">Descarte</th>
+              <th>Última atividade</th>
+              <th>Idade</th>
+            </tr>
+          </thead>
+          <tbody id="rooms-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="footer">
+      <span id="footer-version">Nuuvia</span>
+      <span id="footer-updated">Atualiza a cada 2s</span>
+    </div>
+  </main>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const TOKEN_KEY = 'nuvia_panel_token';
+  let token = localStorage.getItem(TOKEN_KEY) || '';
+  let timer = null;
+  let history = [];
+  let last = null;
+  let hasData = false;
+
+  const bytesFmt = (value) => {
+    const n = Number(value) || 0;
+    if (n < 1024) return `${Math.round(n)} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let v = n / 1024;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+    return `${v.toLocaleString('pt-BR', { maximumFractionDigits: v >= 100 ? 0 : 1 })} ${units[i]}`;
+  };
+  const rateFmt = (value) => `${bytesFmt(value)}/s`;
+  const numFmt = (value) => (Number(value) || 0).toLocaleString('pt-BR');
+  const durationFmt = (secs) => {
+    let s = Math.max(0, Math.floor(Number(secs) || 0));
+    const d = Math.floor(s / 86400); s %= 86400;
+    const h = Math.floor(s / 3600); s %= 3600;
+    const m = Math.floor(s / 60); s %= 60;
+    if (d) return `${d}d ${h}h ${m}m`;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m ${s}s`;
+    return `${s}s`;
+  };
+
+  const setStatus = (kind, text) => {
+    const el = $('status');
+    el.className = 'pill' + (kind ? ` ${kind}` : '');
+    $('status-text').textContent = text;
+  };
+  const showLogin = (message) => {
+    clearTimeout(timer);
+    $('login').hidden = false;
+    $('dashboard').hidden = true;
+    $('logout').hidden = true;
+    $('login-error').textContent = message || '';
+    setStatus('', 'SEM TOKEN');
+    $('token-input').focus();
+  };
+  const schedule = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(refresh, ms);
+  };
+
+  async function fetchStats() {
+    const response = await fetch('/v1/painel/stats', {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    if (response.status === 401) { const e = new Error('unauthorized'); e.status = 401; throw e; }
+    if (response.status === 404) { const e = new Error('disabled'); e.status = 404; throw e; }
+    if (!response.ok) { const e = new Error(`HTTP ${response.status}`); e.status = response.status; throw e; }
+    return response.json();
+  }
+
+  function renderRoomRow(room) {
+    const tr = document.createElement('tr');
+    const nameCell = document.createElement('td');
+    const name = document.createElement('div');
+    name.className = 'room-name';
+    name.textContent = room.name || `sala ${room.id}`;
+    const id = document.createElement('div');
+    id.className = 'room-id';
+    id.textContent = `#${room.id}`;
+    nameCell.append(name, id);
+
+    const type = document.createElement('td');
+    const badge = document.createElement('span');
+    badge.className = 'tag ' + (room.public ? 'pub' : 'priv');
+    badge.textContent = room.public ? 'Pública' : 'Privada';
+    type.append(badge);
+    if (room.has_password) {
+      const lock = document.createElement('div');
+      lock.className = 'room-id';
+      lock.textContent = 'com senha';
+      type.append(lock);
+    }
+
+    const cell = (text, numeric = true) => {
+      const td = document.createElement('td');
+      if (numeric) td.className = 'num';
+      td.textContent = text;
+      return td;
+    };
+    const activity = room.last_activity_secs == null ? '—' : `${durationFmt(room.last_activity_secs)} atrás`;
+    tr.append(
+      nameCell,
+      type,
+      cell(`${room.peers}/${room.max_peers}`),
+      cell(numFmt(room.relay_packets)),
+      cell(bytesFmt(room.relay_bytes)),
+      cell(numFmt(room.relay_broadcasts)),
+      cell(numFmt(room.relay_dropped)),
+      cell(activity, false),
+      cell(durationFmt(room.age_secs), false),
+    );
+    return tr;
+  }
+
+  function render(data) {
+    const nowMs = Date.now();
+    if (last) {
+      const dt = Math.max((nowMs - last.t) / 1000, 0.001);
+      const relayRate = Math.max(0, (data.relay.rx_bytes - last.rawR) / dt);
+      const fwdRate = Math.max(0, (data.relay.forwarded_bytes - last.rawF) / dt);
+      const netRate = Math.max(0, (data.host.net_rx - last.rawN) / dt);
+      history.push({ relay: relayRate, net: netRate });
+      if (history.length > 150) history.shift();
+      $('rx-rate').textContent = rateFmt(relayRate);
+      $('fwd-rate').textContent = rateFmt(fwdRate);
+      $('net-rate').textContent = `↓ ${rateFmt(netRate)}`;
+    } else {
+      $('rx-rate').textContent = '—';
+      $('fwd-rate').textContent = '—';
+      $('net-rate').textContent = '—';
+    }
+    last = {
+      t: nowMs,
+      rawR: data.relay.rx_bytes,
+      rawF: data.relay.forwarded_bytes,
+      rawN: data.host.net_rx,
+    };
+
+    $('rooms-count').textContent = numFmt(data.rooms);
+    $('rooms-sub').textContent = `${numFmt(data.public_rooms)} pública(s) · máximo ${data.max_rooms} salas`;
+    $('peers-count').textContent = numFmt(data.peers);
+    $('peers-sub').textContent = `limite por sala: ${data.max_peers_per_room}`;
+
+    $('rx-sub').textContent = `${numFmt(data.relay.rx_packets)} pacotes · ${bytesFmt(data.relay.rx_bytes)} no total`;
+    $('fwd-sub').textContent = `${numFmt(data.relay.forwarded_packets)} entregas · ${bytesFmt(data.relay.forwarded_bytes)} · ${numFmt(data.relay.broadcasts)} broadcast(s)`;
+    $('drop-count').textContent = numFmt(data.relay.dropped);
+    $('drop-sub').textContent = `${numFmt(data.counters.registrations)} registros · ${numFmt(data.counters.hellos)} hellos`;
+
+    $('uptime').textContent = durationFmt(data.uptime_secs);
+    $('uptime-sub').textContent = `versão ${data.version} · host ${durationFmt(data.host.uptime_secs)}`;
+    $('vps-load').textContent = `load ${data.host.load1.toFixed(2)}`;
+    const usedPercent = data.host.mem_total
+      ? Math.round((1 - data.host.mem_available / data.host.mem_total) * 100)
+      : 0;
+    $('vps-sub').textContent = `RAM ${usedPercent}% (${bytesFmt(data.host.mem_total - data.host.mem_available)}/${bytesFmt(data.host.mem_total)}) · nuvia-server ${bytesFmt(data.host.process_rss)}`;
+    $('net-sub').textContent = `RX ${bytesFmt(data.host.net_rx)} · TX ${bytesFmt(data.host.net_tx)}`;
+
+    const body = $('rooms-body');
+    body.replaceChildren();
+    if (!data.room_list.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 9;
+      td.className = 'empty';
+      td.textContent = 'Nenhuma sala ativa no momento.';
+      tr.append(td);
+      body.append(tr);
+    } else {
+      for (const room of data.room_list) body.append(renderRoomRow(room));
+    }
+
+    $('footer-version').textContent = `Nuuvia server ${data.version} · protocolo ${data.protocol}`;
+    $('footer-updated').textContent = `última atualização ${new Date().toLocaleTimeString('pt-BR')}`;
+    drawChart();
+  }
+
+  function drawChart() {
+    const canvas = $('chart');
+    const ctx = canvas.getContext('2d');
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(rect.width, 200);
+    const height = Math.max(rect.height, 120);
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const pad = { left: 62, right: 12, top: 12, bottom: 22 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+
+    let max = 1024;
+    for (const point of history) max = Math.max(max, point.relay, point.net);
+    max *= 1.15;
+
+    ctx.strokeStyle = '#172333';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#6f849c';
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    for (let i = 0; i <= 4; i += 1) {
+      const y = pad.top + (plotH * i) / 4;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(width - pad.right, y);
+      ctx.stroke();
+      ctx.fillText(rateFmt((max * (4 - i)) / 4), pad.left - 6, y + 3);
+    }
+    ctx.textAlign = 'left';
+    ctx.fillText('agora', width - pad.right - 36, height - 6);
+
+    if (!history.length) {
+      ctx.fillStyle = '#6f849c';
+      ctx.textAlign = 'center';
+      ctx.fillText('Aguardando amostras...', pad.left + plotW / 2, pad.top + plotH / 2);
+      return;
+    }
+
+    const drawSeries = (key, color) => {
+      ctx.beginPath();
+      history.forEach((point, index) => {
+        const x = pad.left + (plotW * index) / Math.max(history.length - 1, 1);
+        const y = pad.top + plotH - (plotH * Math.min(point[key], max)) / max;
+        if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    };
+    drawSeries('net', '#4aa8ff');
+    drawSeries('relay', '#13d99a');
+  }
+
+  async function refresh() {
+    if (!token) { showLogin(''); return; }
+    try {
+      const data = await fetchStats();
+      hasData = true;
+      $('login').hidden = true;
+      $('dashboard').hidden = false;
+      $('logout').hidden = false;
+      setStatus('ok', 'ONLINE');
+      render(data);
+      schedule(2000);
+    } catch (error) {
+      if (error.status === 401) {
+        token = '';
+        localStorage.removeItem(TOKEN_KEY);
+        showLogin('Token inválido. Verifique o panel_token do servidor.');
+      } else if (error.status === 404) {
+        showLogin('Painel desativado: configure panel_token no server.toml e reinicie o nuvia-server.');
+      } else if (hasData) {
+        setStatus('bad', 'SEM CONEXÃO');
+        schedule(3000);
+      } else {
+        showLogin('Não foi possível falar com o servidor. Tentando de novo...');
+        schedule(3000);
+      }
+    }
+  }
+
+  $('login-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = $('token-input').value.trim();
+    if (!value) return;
+    token = value;
+    localStorage.setItem(TOKEN_KEY, token);
+    $('login-error').textContent = '';
+    schedule(0);
+  });
+  $('logout').addEventListener('click', () => {
+    token = '';
+    localStorage.removeItem(TOKEN_KEY);
+    history = [];
+    last = null;
+    hasData = false;
+    $('token-input').value = '';
+    showLogin('');
+  });
+  window.addEventListener('resize', () => { if (hasData) drawChart(); });
+  refresh();
+})();
+</script>
+</body>
+</html>
