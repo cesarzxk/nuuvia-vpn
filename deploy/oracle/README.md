@@ -138,8 +138,19 @@ O endpoint `/v1/painel/stats` responde `404` enquanto `panel_token` estiver
 vazio e `401` sem o token correto.
 
 O relay já limita cada peer a 1 Mbps por padrão. Para mudar, ajuste
-`relay_limit_bps` em `/etc/nuvia/server.toml` (use `0` para desativar) e
-reinicie o serviço.
+`relay_limit_bps` em `/etc/nuvia/server.toml` (use `0` para desativar) ou
+defina a variável de ambiente `NUVIA_RELAY_LIMIT_BPS` no serviço:
+
+```bash
+sudo systemctl edit nuvia-server
+# No editor, adicione:
+# [Service]
+# Environment=NUVIA_RELAY_LIMIT_BPS=500000
+sudo systemctl restart nuvia-server
+```
+
+A variável tem prioridade sobre o `server.toml`. O burst é sempre 250 ms do
+valor configurado.
 
 Logs:
 
