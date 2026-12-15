@@ -137,6 +137,10 @@ participantes, tráfego de relay por sala, descartes, carga/memória e rede da V
 O endpoint `/v1/painel/stats` responde `404` enquanto `panel_token` estiver
 vazio e `401` sem o token correto.
 
+O relay já limita cada peer a 1 Mbps por padrão. Para mudar, ajuste
+`relay_limit_bps` em `/etc/nuvia/server.toml` (use `0` para desativar) e
+reinicie o serviço.
+
 Logs:
 
 ```bash
