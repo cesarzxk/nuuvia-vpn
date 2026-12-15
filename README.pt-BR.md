@@ -242,6 +242,20 @@ cartão resume a sala: `DIRETO` só quando todos os participantes ativos estão
 diretos; senão, após 8 s, `RELAY`. O CLI continua com o modo 1:1 AUTO (direto →
 relay).
 
+### Painel do servidor
+
+O `nuvia-server` tem um painel embutido em `/painel` (sem Grafana ou Prometheus).
+Ele mostra salas e participantes ativos, pacotes/bytes de relay e broadcasts por
+sala, descartes e carga, memória e tráfego de rede da VPS. O endpoint JSON
+`/v1/painel/stats` exige um token bearer configurado no servidor:
+
+```toml
+panel_token = "gere-com-openssl-rand-hex-24"
+```
+
+Reinicie o `nuvia-server` e abra `https://<servidor>/painel`; digite o token na
+página. Com `panel_token` vazio, o endpoint de estatísticas fica desativado.
+
 ## Quick start CLI (avançado)
 
 A GUI esconde os detalhes. O CLI `nuvia` continua disponível para LAN manual,
