@@ -260,9 +260,10 @@ the page. With `panel_token` empty the statistics endpoint stays disabled.
 
 The relay limits each peer to **1 Mbps** (1,000,000 bits/s, 250 ms burst) across
 all rooms. A broadcast is charged for every delivered copy. Adjust
-`relay_limit_bps` in the server configuration or set it to `0` to disable the
-limiter. Direct peer-to-peer traffic does not pass through the server and is
-not limited.
+`relay_limit_bps` in the server configuration or set `NUVIA_RELAY_LIMIT_BPS` in
+the service environment (the variable wins over the file) and set it to `0` to
+disable the limiter. Direct peer-to-peer traffic does not pass through the
+server and is not limited.
 
 ## CLI quick start (advanced)
 
