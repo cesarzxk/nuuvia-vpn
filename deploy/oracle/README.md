@@ -119,6 +119,24 @@ Resposta esperada:
 {"status":"ok","protocol":1,"rooms":0,"peers":0,"public_url":"https://relay.seudominio.com"}
 ```
 
+## 6. Painel de monitoramento
+
+O `nuvia-server` serve um painel embutido em `/painel`. Para habilitar, adicione
+um token ao `/etc/nuvia/server.toml` e reinicie o serviço:
+
+```bash
+TOKEN=$(openssl rand -hex 24)
+sudo sed -i '/^panel_token/d' /etc/nuvia/server.toml
+sudo sh -c "printf 'panel_token = \"%s\"\n' '$TOKEN' >> /etc/nuvia/server.toml"
+sudo systemctl restart nuvia-server
+echo "token: $TOKEN"
+```
+
+Acesse `https://<domínio>/painel` e informe o token. O painel mostra salas,
+participantes, tráfego de relay por sala, descartes, carga/memória e rede da VPS.
+O endpoint `/v1/painel/stats` responde `404` enquanto `panel_token` estiver
+vazio e `401` sem o token correto.
+
 Logs:
 
 ```bash
