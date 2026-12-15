@@ -243,6 +243,21 @@ offline/waiting. The card badge summarizes the room: `DIRETO` only when every
 active participant is direct; otherwise, after 8 s, `RELAY`. The CLI keeps the
 1:1 AUTO mode (direct → relay).
 
+### Server dashboard
+
+`nuvia-server` has a small built-in dashboard at `/painel` (no Grafana or
+Prometheus required). It shows active rooms and peers, relay packets/bytes and
+broadcasts per room, dropped packets, and VPS load, memory and network traffic.
+The `/v1/painel/stats` JSON endpoint requires a bearer token set in the server
+configuration:
+
+```toml
+panel_token = "generate-with-openssl-rand-hex-24"
+```
+
+Restart `nuvia-server` and open `https://<server>/painel`; enter the token on
+the page. With `panel_token` empty the statistics endpoint stays disabled.
+
 ## CLI quick start (advanced)
 
 The GUI hides the details. The `nuvia` CLI remains available for manual LANs,
