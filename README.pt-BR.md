@@ -256,6 +256,11 @@ panel_token = "gere-com-openssl-rand-hex-24"
 Reinicie o `nuvia-server` e abra `https://<servidor>/painel`; digite o token na
 página. Com `panel_token` vazio, o endpoint de estatísticas fica desativado.
 
+O relay limita cada peer a **1 Mbps** (1.000.000 bits/s, burst de 250 ms) em
+todas as salas. Um broadcast é cobrado por cada cópia entregue. Ajuste
+`relay_limit_bps` no servidor ou use `0` para desativar. O tráfego P2P direto
+não passa pelo servidor e não é limitado.
+
 ## Quick start CLI (avançado)
 
 A GUI esconde os detalhes. O CLI `nuvia` continua disponível para LAN manual,
