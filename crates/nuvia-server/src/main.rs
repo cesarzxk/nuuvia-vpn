@@ -217,6 +217,7 @@ async fn serve(
     udp_bind_override: Option<String>,
 ) -> Result<()> {
     let mut config = load_config(config_path)?;
+    apply_env_overrides(&mut config);
     if let Some(value) = http_bind_override {
         config.http_bind = value;
     }
@@ -269,6 +270,27 @@ fn load_config(path: Option<&Path>) -> Result<Config> {
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
         }
         _ => Ok(Config::default()),
+    }
+}
+
+fn apply_env_overrides(config: &mut Config) {
+    match std::env::var("NUVIA_RELAY_LIMIT_BPS") {
+        Ok(value) => match value.trim().parse::<u64>() {
+            Ok(bps) => {
+                config.relay_limit_bps = bps;
+                info!(
+                    relay_limit_bps = bps,
+                    "relay limit overridden by NUVIA_RELAY_LIMIT_BPS"
+                );
+            }
+            Err(error) => warn!(
+                %error,
+                value = %value,
+                "ignoring invalid NUVIA_RELAY_LIMIT_BPS (expected bits per second)"
+            ),
+        },
+        Err(std::env::VarError::NotPresent) => {}
+        Err(error) => warn!(%error, "could not read NUVIA_RELAY_LIMIT_BPS"),
     }
 }
 
