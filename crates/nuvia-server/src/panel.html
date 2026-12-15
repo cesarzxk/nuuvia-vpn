@@ -168,6 +168,7 @@
               <th class="num">Bytes</th>
               <th class="num">Broadcast</th>
               <th class="num">Descarte</th>
+              <th class="num">Limitados</th>
               <th>Última atividade</th>
               <th>Idade</th>
             </tr>
@@ -204,6 +205,13 @@
     return `${v.toLocaleString('pt-BR', { maximumFractionDigits: v >= 100 ? 0 : 1 })} ${units[i]}`;
   };
   const rateFmt = (value) => `${bytesFmt(value)}/s`;
+  const bitrateFmt = (bps) => {
+    const n = Number(bps) || 0;
+    if (n <= 0) return 'sem limite';
+    if (n >= 1e6) return `${(n / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} Mbps`;
+    if (n >= 1e3) return `${(n / 1e3).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} kbps`;
+    return `${n} bps`;
+  };
   const numFmt = (value) => (Number(value) || 0).toLocaleString('pt-BR');
   const durationFmt = (secs) => {
     let s = Math.max(0, Math.floor(Number(secs) || 0));
@@ -284,6 +292,7 @@
       cell(bytesFmt(room.relay_bytes)),
       cell(numFmt(room.relay_broadcasts)),
       cell(numFmt(room.relay_dropped)),
+      cell(numFmt(room.relay_limited)),
       cell(activity, false),
       cell(durationFmt(room.age_secs), false),
     );
@@ -317,12 +326,12 @@
     $('rooms-count').textContent = numFmt(data.rooms);
     $('rooms-sub').textContent = `${numFmt(data.public_rooms)} pública(s) · máximo ${data.max_rooms} salas`;
     $('peers-count').textContent = numFmt(data.peers);
-    $('peers-sub').textContent = `limite por sala: ${data.max_peers_per_room}`;
+    $('peers-sub').textContent = `limite por sala: ${data.max_peers_per_room} · relay ${bitrateFmt(data.relay_limit_bps)}/peer`;
 
     $('rx-sub').textContent = `${numFmt(data.relay.rx_packets)} pacotes · ${bytesFmt(data.relay.rx_bytes)} no total`;
     $('fwd-sub').textContent = `${numFmt(data.relay.forwarded_packets)} entregas · ${bytesFmt(data.relay.forwarded_bytes)} · ${numFmt(data.relay.broadcasts)} broadcast(s)`;
     $('drop-count').textContent = numFmt(data.relay.dropped);
-    $('drop-sub').textContent = `${numFmt(data.counters.registrations)} registros · ${numFmt(data.counters.hellos)} hellos`;
+    $('drop-sub').textContent = `${numFmt(data.relay.limited)} por limite · ${numFmt(data.counters.registrations)} registros · ${numFmt(data.counters.hellos)} hellos`;
 
     $('uptime').textContent = durationFmt(data.uptime_secs);
     $('uptime-sub').textContent = `versão ${data.version} · host ${durationFmt(data.host.uptime_secs)}`;
@@ -338,7 +347,7 @@
     if (!data.room_list.length) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 9;
+      td.colSpan = 10;
       td.className = 'empty';
       td.textContent = 'Nenhuma sala ativa no momento.';
       tr.append(td);
