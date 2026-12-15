@@ -321,7 +321,10 @@ Implementado no M5b (servidor e cliente). Envelope externo:
   customizadas de até 32 (`--max-peers` no CLI).
 - Keepalive de dados a cada 10 s; o relay também atualiza o `last_seen`, então o
   TTL de 60 s não derruba uma sessão ativa.
-- Ainda **não há cap de banda por sala**; o servidor de 1 GB atende o uso atual.
+- O relay limita cada peer a **1 Mbps** (token bucket, burst de 250 ms, chave
+  pública compartilhada entre salas). Broadcast consome o limite por cópia
+  entregue. O teto é configurável em `relay_limit_bps` (`0` desativa). O
+  tráfego P2P direto não passa pelo servidor e não é afetado.
 - Teste: `NUVIA_TEST_RELAY=1 ./scripts/test-m5.sh`.
 
 ### 8.4 Servidor
