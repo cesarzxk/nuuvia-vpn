@@ -106,24 +106,61 @@ impl RoomKey {
     }
 }
 
+/// Default /16 base of the virtual network (`10.240.0.0/16`).
+pub const MESH_BASE: [u8; 2] = [10, 240];
+
+/// /16 base used by the mesh, overridable with `NUVIA_MESH_BASE=10.99`
+/// (or `10.99.0.0/16`). Corporate LANs and other VPNs often already use
+/// `10.240.0.0/16`; without this the TAP address collides and routing breaks.
+pub fn mesh_base() -> [u8; 2] {
+    let Ok(value) = std::env::var("NUVIA_MESH_BASE") else {
+        return MESH_BASE;
+    };
+    let first = value.split('/').next().unwrap_or(&value);
+    match first.parse::<Ipv4Addr>() {
+        Ok(addr) => {
+            let octets = addr.octets();
+            [octets[0], octets[1]]
+        }
+        Err(_) => MESH_BASE,
+    }
+}
+
 /// Virtual IP shared by all rooms on one machine (compact L2 VPN style).
 ///
 /// The mesh GUI uses a single adapter and a single IP for every room. The IP is
-/// stable for the identity and lives in `10.240.0.0/16`; different rooms are
-/// isolated by their relay/group keys, not by the local IP.
+/// stable for the identity and lives in the configured /16 (default
+/// `10.240.0.0/16`); different rooms are isolated by their relay/group keys,
+/// not by the local IP.
 pub fn mesh_ip(public_key: &[u8; 32]) -> Ipv4Addr {
+    mesh_ip_in(mesh_base(), public_key)
+}
+
+/// Same as [`mesh_ip`] with an explicit /16 base. Kept separate so the base
+/// can be chosen per process (agent flag) and tested without environment vars.
+pub fn mesh_ip_in(base: [u8; 2], public_key: &[u8; 32]) -> Ipv4Addr {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"nuvia v1 mesh ip v2\0");
     hasher.update(public_key);
     let hash = hasher.finalize();
     let a = (hash.as_bytes()[0] % 254) + 1;
     let b = (hash.as_bytes()[1] % 254) + 1;
-    Ipv4Addr::new(10, 240, a, b)
+    Ipv4Addr::new(base[0], base[1], a, b)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_ip_uses_the_requested_base() {
+        let key = [7u8; 32];
+        let default = mesh_ip_in([10, 240], &key);
+        let custom = mesh_ip_in([10, 99], &key);
+        assert_eq!(default.octets()[..2], [10, 240]);
+        assert_eq!(custom.octets()[..2], [10, 99]);
+        assert_eq!(default.octets()[2..], custom.octets()[2..]);
+    }
 
     #[test]
     fn same_credentials_same_key() {

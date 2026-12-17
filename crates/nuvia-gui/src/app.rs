@@ -14,12 +14,12 @@ use nuvia_core::Identity;
 use nuvia_protocol::PublicRoom;
 use serde::{Deserialize, Serialize};
 
-use crate::apps::{self, ListeningApp};
 use crate::backend::{self, Backend, Event, PeerView, Phase, RoomConfig};
 use crate::i18n::{render, Lang, Strings};
 use crate::instance::SingleInstance;
 use crate::theme;
 use crate::tray::Tray;
+use nuvia_core::apps::{self, ListeningApp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddMode {
@@ -2988,7 +2988,7 @@ mod tests {
 
     #[test]
     fn importing_app_ports_adds_missing_protocols_only() {
-        use crate::apps::ListeningPort;
+        use nuvia_core::apps::ListeningPort;
 
         let mut rows = vec![PortRow {
             start: "25565".into(),
@@ -3025,7 +3025,7 @@ mod tests {
 
     #[test]
     fn removing_an_app_splits_ranges_and_drops_protocols() {
-        use crate::apps::ListeningPort;
+        use nuvia_core::apps::ListeningPort;
 
         let mut rows = vec![
             PortRow {

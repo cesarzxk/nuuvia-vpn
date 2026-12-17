@@ -10,6 +10,7 @@
 //!
 //! The L2 switch / discovery layers will sit on top of `tunnel`.
 
+pub mod apps;
 pub mod error;
 pub mod firewall;
 pub mod helper;

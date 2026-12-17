@@ -373,8 +373,13 @@ pub fn local_endpoint_hints(bind: SocketAddr) -> Vec<SocketAddr> {
 }
 
 fn is_overlay_address(address: Ipv4Addr) -> bool {
+    // Never advertise the TAP itself as a LAN endpoint. The base is
+    // configurable (NUVIA_MESH_BASE / --subnet), so compare against it instead
+    // of the old hard-coded 10.240/16; otherwise a custom mesh leaks its own
+    // virtual addresses into the direct-path candidate list.
+    let base = crate::room::mesh_base();
     let octets = address.octets();
-    octets[0] == 10 && octets[1] == 240
+    octets[0] == base[0] && octets[1] == base[1]
 }
 
 /// All direct-path candidates for the given peers: the public endpoint plus

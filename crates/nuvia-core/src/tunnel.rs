@@ -139,6 +139,13 @@ enum HubCommand {
         outbound: mpsc::Sender<Vec<u8>>,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// The room left. When the last room leaves, the shared TAP is dropped so
+    /// the helper closes its device and the adapter disappears immediately,
+    /// without waiting for the whole app/agent to exit.
+    Unregister {
+        room: String,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 impl TapHub {
@@ -168,6 +175,20 @@ impl TapHub {
             outbound,
             inbound: self.inbound.clone(),
         })
+    }
+
+    /// Removes one room. If it was the last one, drops the shared TAP: the
+    /// helper connection closes, the helper drops its device/RouteGuard and
+    /// `tun-rs` deletes the adapter (Windows) or the kernel removes the
+    /// interface (Linux). A later `register` recreates it on demand.
+    pub async fn unregister(&self, room: String) -> Result<()> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.tx
+            .send(HubCommand::Unregister { room, reply })
+            .await
+            .map_err(|_| Error::config("shared TAP hub stopped"))?;
+        let _ = reply_rx.await;
+        Ok(())
     }
 }
 
@@ -322,6 +343,24 @@ async fn hub_loop(
                         }
                         rooms.insert(room, outbound);
                         let _ = reply.send(Ok(()));
+                    }
+                    HubCommand::Unregister { room, reply } => {
+                        rooms.remove(&room);
+                        if rooms.is_empty() {
+                            // Dropping TapLink aborts the helper reader/writer
+                            // tasks, which closes the TCP stream. The helper's
+                            // serve_client then returns, drops the device (and
+                            // RouteGuard), and tun-rs deletes the adapter.
+                            let had_tap = tap.is_some() || tap_reader.is_some();
+                            tap = None;
+                            if let Some(reader) = tap_reader.take() {
+                                reader.abort();
+                            }
+                            if had_tap {
+                                info!("all rooms left; shared TAP closed");
+                            }
+                        }
+                        let _ = reply.send(());
                     }
                 }
             }
@@ -843,8 +882,9 @@ async fn open_tap(config: &TapConfig) -> Result<AsyncDevice> {
                     build_tap(config).map_err(|error| {
                         Error::config(format!(
                             "TAP indisponível ({error}). O driver foi instalado, mas o \
-                             adaptador nuvia0 não abriu. Rode reset-tap.ps1 e \
-                             install-tap.ps1 -DriverDir .\\driver -Force."
+                             adaptador {} não abriu. Rode reset-tap.ps1 e \
+                             install-tap.ps1 -DriverDir .\\driver -Force.",
+                            config.name
                         ))
                     })?
                 }
@@ -934,9 +974,9 @@ fn repair_windows_tap(name: &str) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    Err(Error::config(
-        "devcon terminou, mas nenhum adaptador nuvia0 apareceu",
-    ))
+    Err(Error::config(format!(
+        "devcon terminou, mas nenhum adaptador {name} apareceu"
+    )))
 }
 
 #[cfg(windows)]
@@ -948,13 +988,8 @@ fn ensure_windows_adapter(name: &str) -> Result<()> {
          $existing = Get-NetAdapter -IncludeHidden -Name $target -ErrorAction SilentlyContinue; \
          if ($existing) {{ Enable-NetAdapter -Name $target -Confirm:$false -ErrorAction SilentlyContinue; exit 0 }} \
          $tap = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | \
-             Where-Object {{ $_.InterfaceDescription -like '*TAP-Windows*' -and $_.Status -ne 'Up' }} | \
+             Where-Object {{ $_.InterfaceDescription -like '*TAP-Windows*' -and $_.Status -ne 'Up' -and $_.Name -notin @('nuvia0','vertice0') }} | \
              Select-Object -First 1; \
-         if (-not $tap) {{ \
-             $tap = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | \
-                 Where-Object {{ $_.InterfaceDescription -like '*TAP-Windows*' }} | \
-                 Select-Object -First 1 \
-         }} \
          if (-not $tap) {{ exit 2 }} \
          Rename-NetAdapter -Name $tap.Name -NewName $target -ErrorAction Stop; \
          Enable-NetAdapter -Name $target -Confirm:$false -ErrorAction SilentlyContinue; \
@@ -1274,15 +1309,30 @@ pub fn configure_windows_interface(interface: &str) {
 /// the inbound program rule for the GUI instead of for itself.
 #[cfg(windows)]
 pub fn configure_windows_interface_with(interface: &str, program: Option<&std::path::Path>) {
+    configure_windows_interface_for(interface, program, "nuvia");
+}
+
+/// Same as [`configure_windows_interface_with`], with a caller-owned rule
+/// prefix. Dedicated clients can keep their firewall rules separate from the
+/// Nuuvia client's rules on the same machine.
+#[cfg(windows)]
+pub fn configure_windows_interface_for(
+    interface: &str,
+    program: Option<&std::path::Path>,
+    prefix: &str,
+) {
     let escaped = interface.replace('\'', "''");
     let executable = program
+        .filter(|path| path.exists())
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_default()
         .replace('\'', "''");
+    let prefix = prefix.replace('\'', "''");
 
     // One rule per TAP adapter: several rooms can be connected at once and a
     // shared display name would make each room delete the previous rule.
-    let rule = format!("nuvia-{interface}").replace('\'', "''");
+    let rule = format!("{prefix}-{interface}").replace('\'', "''");
+    let app_rule = format!("{prefix}-app");
 
     let mut script = format!(
         "$ErrorActionPreference = 'SilentlyContinue';\
@@ -1296,8 +1346,8 @@ pub fn configure_windows_interface_with(interface: &str, program: Option<&std::p
     );
     if !executable.is_empty() {
         script.push_str(&format!(
-            ";Remove-NetFirewallRule -DisplayName 'nuvia-app';\
-             New-NetFirewallRule -DisplayName 'nuvia-app' -Direction Inbound \
+            ";Remove-NetFirewallRule -DisplayName '{app_rule}';\
+             New-NetFirewallRule -DisplayName '{app_rule}' -Direction Inbound \
              -Program '{executable}' -Action Allow -Profile Any | Out-Null"
         ));
     }
